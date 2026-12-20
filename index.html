@@ -1,0 +1,911 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <title>Pi Scanner</title>
+  <style>
+    :root {
+      --bg: #000;
+      --panel: rgba(18, 18, 18, 0.82);
+      --panel-solid: #161616;
+      --line: rgba(255, 255, 255, 0.14);
+      --text: #f5f5f5;
+      --muted: #b3b3b3;
+      --accent: #3ea6ff;
+      --ok: #34c759;
+      --warn: #ffb020;
+      --bad: #ff453a;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); overflow: hidden; }
+    body { font-family: system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif; }
+
+    button {
+      font: inherit; color: var(--text); background: rgba(255, 255, 255, 0.12);
+      border: 0; border-radius: 999px; min-height: 40px; padding: 0 14px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      cursor: pointer; transition: background .15s, transform .08s;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.22); }
+    button:active { transform: scale(0.96); }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    button.on { background: #fff; color: #000; }
+    button.danger { background: rgba(255, 69, 58, 0.18); color: #ff8f88; }
+    button.icon { width: 42px; padding: 0; font-size: 18px; }
+
+    /* ===== المسرح: يملأ الشاشة دائماً، وهو نفسه عنصر الـ Fullscreen ===== */
+    #stage { position: fixed; inset: 0; background: #000; overflow: hidden; }
+    #streamImg {
+      position: absolute; left: 50%; top: 50%;
+      transform: translate(-50%, -50%);
+      width: 100%; height: 100%;
+      object-fit: cover;               /* يملأ الشاشة بالكامل */
+      background: #000; user-select: none; -webkit-user-drag: none;
+    }
+    #overlayMsg {
+      position: absolute; inset: 0; display: none;
+      align-items: center; justify-content: center; flex-direction: column; gap: 12px;
+      background: rgba(0, 0, 0, 0.6); font-size: 17px; text-align: center; padding: 20px;
+    }
+    #overlayMsg.show { display: flex; }
+    .spinner {
+      width: 34px; height: 34px; border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, .25); border-top-color: #fff;
+      animation: spin .8s linear infinite;
+    }
+    #overlayMsg.static .spinner { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ===== إطار التركيز (مثل الجوال) ===== */
+    #reticle {
+      position: absolute; left: 50%; top: 45%; width: min(46vmin, 280px); aspect-ratio: 1;
+      transform: translate(-50%, -50%); pointer-events: none; z-index: 5; transition: opacity .2s;
+    }
+    #reticle i { position: absolute; width: 26px; height: 26px; border: 0 solid rgba(255, 255, 255, .6); transition: border-color .2s; }
+    #reticle i:nth-child(1) { top: 0; left: 0; border-top-width: 3px; border-left-width: 3px; border-top-left-radius: 8px; }
+    #reticle i:nth-child(2) { top: 0; right: 0; border-top-width: 3px; border-right-width: 3px; border-top-right-radius: 8px; }
+    #reticle i:nth-child(3) { bottom: 0; left: 0; border-bottom-width: 3px; border-left-width: 3px; border-bottom-left-radius: 8px; }
+    #reticle i:nth-child(4) { bottom: 0; right: 0; border-bottom-width: 3px; border-right-width: 3px; border-bottom-right-radius: 8px; }
+    #reticle.f-ok i { border-color: var(--ok); }
+    #reticle.f-scan i { border-color: var(--warn); animation: pulse .7s ease-in-out infinite alternate; }
+    #reticle.f-fail i { border-color: var(--bad); }
+    #reticle.hidden { opacity: 0; }
+    @keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
+    #focusHint {
+      position: absolute; top: calc(100% + 10px); left: 50%; transform: translateX(-50%);
+      background: var(--panel); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; white-space: nowrap;
+    }
+    #focusHint:empty { display: none; }
+
+    #offlineBar {
+      position: absolute; left: 12px; right: 12px; top: 50%; transform: translateY(-50%); z-index: 12; display: none;
+      background: rgba(120, 20, 20, .92); border: 1px solid var(--bad); border-radius: 14px;
+      padding: 10px 14px; font-size: 14px; text-align: center;
+    }
+    #offlineBar.show { display: block; }
+
+    /* ===== الشريط العلوي ===== */
+    #topbar {
+      position: absolute; top: 0; left: 0; right: 0; z-index: 10;
+      padding: max(10px, env(safe-area-inset-top)) 12px 26px;
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+      background: linear-gradient(to bottom, rgba(0, 0, 0, .65), transparent);
+      pointer-events: none;
+    }
+    #topbar > * { pointer-events: auto; }
+    .top-group { display: flex; align-items: center; gap: 8px; }
+
+    .status-group { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; min-width: 0; }
+
+    /* ===== حالة الاتصال (متصل / آخر ظهور) ===== */
+    #conn {
+      display: flex; align-items: center; gap: 8px;
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: 16px; padding: 6px 12px; min-height: 42px;
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      max-width: 220px;
+    }
+    #conn .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); flex: none; box-shadow: 0 0 0 3px rgba(52, 199, 89, .25); }
+    #conn.off .dot { background: var(--bad); box-shadow: 0 0 0 3px rgba(255, 69, 58, .25); }
+    #conn .txt { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
+    #connTitle { font-weight: 700; font-size: 14px; }
+    #connSub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #conn.off #connTitle { color: #ff8f88; }
+    #battery.stale { opacity: .5; }
+
+    /* ===== مؤشر البطارية (مثل اللابتوب) ===== */
+    #battery {
+      display: flex; align-items: center; gap: 9px;
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: 16px; padding: 6px 12px 6px 10px;
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      min-height: 42px;
+    }
+    #battery svg { width: 40px; height: 22px; flex: none; overflow: visible; }
+    #battery .shell { fill: none; stroke: #fff; stroke-width: 2; }
+    #battery .cap { fill: #fff; }
+    #battery .level { fill: var(--ok); transition: width .4s, fill .4s; }
+    #battery .bolt { display: none; fill: #fff; stroke: #000; stroke-width: 1; stroke-linejoin: round; }
+    #battery.charging .bolt { display: block; }
+    #battery.low .level { fill: var(--bad); }
+    #battery.mid .level { fill: var(--warn); }
+    #battery.charging .level { fill: var(--ok); }
+    .bat-text { display: flex; flex-direction: column; line-height: 1.2; }
+    #batPct { font-weight: 700; font-size: 15px; }
+    #batSub { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+    #battery.charging #batSub { color: #8ee6a3; }
+
+    /* ===== شريط التحكم + التصوير السفلي (ثابت دائماً) ===== */
+    #bottombar {
+      position: absolute; left: 0; right: 0; bottom: 0; z-index: 10;
+      padding: 40px 12px max(12px, env(safe-area-inset-bottom));
+      background: linear-gradient(to top, rgba(0, 0, 0, .85) 55%, transparent);
+      display: flex; flex-direction: column; gap: 10px; align-items: stretch;
+    }
+    .tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .tools .grp { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    .capture-row { display: flex; align-items: center; gap: 10px; }
+    #lastThumb {
+      width: 54px; height: 54px; flex: none; border-radius: 12px; border: 2px solid rgba(255, 255, 255, .5);
+      background: #222 center / cover no-repeat; padding: 0; position: relative;
+    }
+    #lastThumb .badge {
+      position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; border-radius: 10px;
+      background: var(--accent); color: #00131f; font-size: 11px; font-weight: 700;
+      display: grid; place-items: center; padding: 0 5px;
+    }
+    .mp-row { flex: 1; display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+    .mp-btn {
+      flex-direction: column; gap: 0; border-radius: 16px; min-height: 54px; padding: 4px 0;
+      background: rgba(255, 255, 255, 0.16); font-weight: 700; font-size: 20px; line-height: 1.05;
+    }
+    .mp-btn small { font-size: 11px; font-weight: 500; color: var(--muted); }
+    .mp-btn:hover { background: var(--accent); color: #00131f; }
+    .mp-btn:hover small { color: #00131f; }
+
+    /* قائمة الجودة */
+    .menu-wrap { position: relative; }
+    .popover {
+      position: absolute; bottom: 48px; right: 0; display: none; flex-direction: column;
+      background: var(--panel-solid); border: 1px solid var(--line); border-radius: 14px;
+      padding: 6px; min-width: 140px; z-index: 30;
+    }
+    .popover.open { display: flex; }
+    .popover button { justify-content: space-between; border-radius: 10px; background: transparent; }
+    .popover button.sel { color: var(--accent); font-weight: 700; background: rgba(62, 166, 255, .12); }
+
+    /* إشعار بعد الالتقاط */
+    #toast {
+      position: absolute; left: 50%; bottom: 150px; transform: translate(-50%, 20px);
+      z-index: 20; display: flex; align-items: center; gap: 10px;
+      background: var(--panel-solid); border: 1px solid var(--line); border-radius: 16px;
+      padding: 8px 10px; max-width: calc(100% - 24px); opacity: 0; pointer-events: none;
+      transition: opacity .2s, transform .2s;
+    }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+    #toast img { width: 52px; height: 40px; object-fit: cover; border-radius: 8px; background: #000; }
+    #toast .msg { font-size: 13px; }
+    #toast.err { border-color: var(--bad); }
+
+    /* ===== المعرض (درج جانبي) ===== */
+    #drawer {
+      position: absolute; top: 0; bottom: 0; right: 0; width: min(400px, 100%); z-index: 40;
+      background: var(--panel-solid); border-left: 1px solid var(--line);
+      transform: translateX(100%); transition: transform .25s ease;
+      display: flex; flex-direction: column;
+    }
+    #drawer.open { transform: translateX(0); }
+    #drawer header { padding: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); }
+    .bulk { padding: 8px 12px; display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+    .bulk button { min-height: 34px; font-size: 13px; padding: 0 12px; }
+    #gallery { overflow-y: auto; padding: 10px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; align-content: start; flex: 1; }
+    .card { background: #0d0d0d; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; position: relative; }
+    .card img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; background: #000; cursor: pointer; }
+    .card .meta { padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+    .card .name { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: ltr; text-align: left; }
+    .card .acts { display: flex; gap: 6px; }
+    .card .acts button { flex: 1; min-height: 32px; font-size: 12px; padding: 0 6px; }
+    .card input[type=checkbox] { position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; accent-color: var(--accent); }
+    .empty { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 40px 10px; }
+    #scrim { position: absolute; inset: 0; z-index: 35; background: rgba(0, 0, 0, .5); display: none; }
+    #scrim.show { display: block; }
+
+    @media (max-width: 520px) {
+      .mp-btn { font-size: 17px; min-height: 52px; }
+      #batSub { font-size: 10.5px; }
+      .tools button { min-height: 38px; padding: 0 11px; font-size: 13px; }
+      .tools button.icon { width: 40px; padding: 0; }
+    }
+
+    /* ---- الحرارة والمستخدم والدخول ---- */
+    #thermal {
+      display: flex; align-items: center; gap: 8px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+      padding: 6px 12px; min-height: 42px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    }
+    #thermal .tt { display: flex; flex-direction: column; line-height: 1.2; }
+    #thermTemp { font-weight: 700; color: var(--ok); }
+    #thermSub { font-size: 11px; color: var(--muted); }
+    #thermal.warn #thermTemp { color: var(--warn); }
+    #thermal.crit { border-color: var(--bad); }
+    #thermal.crit #thermTemp { color: var(--bad); }
+    #userBadge { font-size: 12px; min-height: 34px; padding: 0 12px; color: var(--muted); }
+    #activityBar {
+      position: absolute; top: 74px; left: 50%; transform: translateX(-50%); z-index: 12;
+      background: var(--panel-solid); border: 1px solid var(--line); border-radius: 999px;
+      padding: 6px 14px; font-size: 13px; display: none; pointer-events: none;
+    }
+    #activityBar.show { display: block; }
+    #login {
+      position: fixed; inset: 0; z-index: 100; display: none; align-items: center; justify-content: center;
+      background: rgba(0, 0, 0, .92); padding: 20px;
+    }
+    #login.show { display: flex; }
+    #login form {
+      width: min(360px, 100%); background: var(--panel-solid); border: 1px solid var(--line);
+      border-radius: 20px; padding: 22px; display: flex; flex-direction: column; gap: 12px;
+    }
+    #login h2 { margin: 0; font-size: 18px; }
+    #login p { margin: 0; color: var(--muted); font-size: 13px; }
+    #loginToken {
+      font: inherit; color: var(--text); background: rgba(255, 255, 255, .08); border: 1px solid var(--line);
+      border-radius: 12px; padding: 12px; direction: ltr; text-align: left;
+    }
+    #loginErr { color: var(--bad); font-size: 13px; min-height: 18px; }
+    #loginGo { background: var(--accent); color: #000; font-weight: 700; }
+    /* إخفاء ما لا يملك الدور صلاحيته (التحقق الفعلي يتم في الخادم) */
+    body[data-role="viewer"] .mp-row, body[data-role="viewer"] #afBtn, body[data-role="viewer"] #afAutoBtn { display: none; }
+    body:not([data-role="admin"]) #offBtn, body:not([data-role="admin"]) #playBtn, body:not([data-role="admin"]) #qBtn,
+    body:not([data-role="admin"]) #delSel, body:not([data-role="admin"]) #delAll,
+    body:not([data-role="admin"]) .card .acts .danger { display: none; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <img id="streamImg" alt="البث المباشر" />
+    <div id="reticle" class="hidden" aria-hidden="true"><i></i><i></i><i></i><i></i><span id="focusHint"></span></div>
+    <div id="offlineBar"></div>
+    <div id="overlayMsg"><div class="spinner"></div><div id="overlayText"></div></div>
+
+    <!-- الشريط العلوي: المعرض + البطارية -->
+    <div id="topbar">
+      <div class="status-group">
+      <div id="battery" aria-live="polite">
+        <svg viewBox="0 0 40 22" aria-hidden="true">
+          <rect class="shell" x="1" y="1" width="32" height="20" rx="4" />
+          <rect class="cap" x="34.5" y="7" width="4" height="8" rx="1.5" />
+          <rect id="batLevel" class="level" x="3.5" y="3.5" width="0" height="15" rx="2" />
+          <path class="bolt" d="M19 3 L11 12.5 H17 L15 19 L24 9 H18 Z" />
+        </svg>
+        <div class="bat-text">
+          <span id="batPct">--%</span>
+          <span id="batSub">جارٍ القراءة…</span>
+        </div>
+      </div>
+      <div id="conn" aria-live="polite">
+        <span class="dot"></span>
+        <div class="txt">
+          <span id="connTitle">متصل</span>
+          <span id="connSub">جارٍ الفحص…</span>
+        </div>
+      </div>
+      <div id="thermal" aria-live="polite" style="display:none">
+        <span aria-hidden="true">🌡</span>
+        <div class="tt"><span id="thermTemp">--°</span><span id="thermSub">…</span></div>
+      </div>
+      <div class="top-group">
+        <button id="userBadge" type="button" title="تسجيل الخروج"></button>
+        <button id="galleryBtn" class="icon" type="button" title="الصور الملتقطة" aria-label="الصور الملتقطة">🖼</button>
+      </div>
+    </div>
+
+    <!-- الشريط السفلي: أدوات + أزرار التصوير 5–16MP (ظاهر دائماً) -->
+    <div id="bottombar">
+      <div class="tools">
+        <div class="grp">
+          <button id="playBtn" class="icon" type="button" title="إيقاف/تشغيل البث" aria-label="إيقاف/تشغيل البث">⏸</button>
+          <button id="rotBtn" class="icon" type="button" title="تدوير 90°" aria-label="تدوير">↻</button>
+          <button id="afBtn" type="button" title="تركيز تلقائي الآن">🎯 تركيز</button>
+          <button id="afAutoBtn" type="button" class="on" title="تثبيت تركيز المعاينة عند الالتقاط (مثل الجوال)">AF تلقائي</button>
+        </div>
+        <div class="grp">
+          <div class="menu-wrap">
+            <button id="qBtn" type="button">⚙ <span id="qLabel">480p</span></button>
+            <div id="qMenu" class="popover">
+              <button type="button" data-res="1080">1080p <span>HD</span></button>
+              <button type="button" data-res="720">720p <span>HD</span></button>
+              <button type="button" data-res="480" class="sel">480p</button>
+              <button type="button" data-res="360">360p</button>
+            </div>
+          </div>
+          <button id="fitBtn" type="button" title="ملء الشاشة / عرض كامل الصورة">⤢ ملء</button>
+          <button id="fsBtn" class="icon" type="button" title="ملء الشاشة (F)" aria-label="ملء الشاشة">⛶</button>
+          <button id="offBtn" class="icon danger" type="button" title="إيقاف الجهاز" aria-label="إيقاف الجهاز">⏻</button>
+        </div>
+      </div>
+
+      <div class="capture-row">
+        <button id="lastThumb" type="button" title="آخر لقطة / المعرض" aria-label="المعرض"><span class="badge" id="countBadge">0</span></button>
+        <div class="mp-row" id="mpRow">
+          <button class="mp-btn" data-q="5mp" type="button">5<small>MP</small></button>
+          <button class="mp-btn" data-q="8mp" type="button">8<small>MP</small></button>
+          <button class="mp-btn" data-q="10mp" type="button">10<small>MP</small></button>
+          <button class="mp-btn" data-q="12mp" type="button">12<small>MP</small></button>
+          <button class="mp-btn" data-q="14mp" type="button">14<small>MP</small></button>
+          <button class="mp-btn" data-q="16mp" type="button">16<small>MP</small></button>
+        </div>
+      </div>
+    </div>
+
+    <div id="activityBar" aria-live="polite"></div>
+    <div id="toast"><img id="toastImg" alt="" /><div class="msg" id="toastMsg"></div><button id="toastDl" type="button">تحميل</button></div>
+
+    <!-- المعرض -->
+    <div id="scrim"></div>
+    <aside id="drawer" aria-label="الصور الملتقطة">
+      <header>
+        <strong>الصور الملتقطة (<span id="galCount">0</span>)</strong>
+        <button id="closeDrawer" class="icon" type="button" aria-label="إغلاق">✕</button>
+      </header>
+      <div class="bulk">
+        <button id="selAll" type="button">تحديد الكل</button>
+        <button id="selNone" type="button">إلغاء التحديد</button>
+        <button id="delSel" class="danger" type="button">حذف المحدد</button>
+        <button id="delAll" class="danger" type="button">حذف الكل</button>
+      </div>
+      <div id="gallery"></div>
+    </aside>
+  </div>
+
+  <div id="login" role="dialog" aria-modal="true">
+    <form id="loginForm" autocomplete="off">
+      <h2>Pi Scanner</h2>
+      <p>أدخل رمز الدخول الخاص بك. يُحفظ الدخول على هذا الجهاز لمدة 30 يوماً.</p>
+      <input id="loginToken" type="password" placeholder="الرمز" autocomplete="off" spellcheck="false" />
+      <div id="loginErr" role="alert"></div>
+      <button id="loginGo" type="submit">دخول</button>
+    </form>
+  </div>
+
+  <script>
+  (() => {
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const stage = $("stage"), img = $("streamImg");
+    const store = {
+      get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },
+      set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} },
+    };
+
+    const state = {
+      res: store.get("res", "480"),
+      rot: store.get("rot", 0),
+      fit: store.get("fit", "cover"),        // cover = يملأ الشاشة، contain = الصورة كاملة
+      afAuto: store.get("afAuto", true),
+      streaming: true,
+      busy: false,
+      captures: [],
+      selected: new Set(),
+      lastToastFile: null,
+    };
+
+    /* حالة الاتصال بالجهاز */
+    const conn = { online: true, fails: 0, lastSeen: store.get("lastSeen", null), info: null };
+
+    /* ---------- الدخول والأدوار ---------- */
+    const me = { user: null, started: false };
+    const _fetch = window.fetch.bind(window);
+    window.fetch = async (url, opts = {}) => {
+      const method = (opts.method || "GET").toUpperCase();
+      const headers = new Headers(opts.headers || {});
+      if (method !== "GET" && method !== "HEAD" && !headers.has("X-Requested-With")) {
+        headers.set("X-Requested-With", "XMLHttpRequest");
+      }
+      const r = await _fetch(url, { ...opts, headers });
+      if (r.status === 401 && !String(url).includes("/api/login") && !String(url).includes("/api/me")) {
+        showLogin();
+      }
+      return r;
+    };
+    function applyRole(u) {
+      me.user = u;
+      document.body.dataset.role = u.role;
+      const names = { admin: "مدير", operator: "مشغّل", viewer: "مشاهد" };
+      $("userBadge").textContent = `${u.name} • ${names[u.role] || u.role}`;
+    }
+    function showLogin(msg) {
+      $("login").classList.add("show");
+      $("loginErr").textContent = msg || "";
+      setTimeout(() => $("loginToken").focus(), 50);
+    }
+    async function doLogin(token) {
+      try {
+        const r = await _fetch("/api/login", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) { showLogin(d.error || "تعذر الدخول"); return false; }
+        $("login").classList.remove("show");
+        $("loginToken").value = "";
+        applyRole(d.user);
+        if (me.started) { refreshStream(); pollBattery(); loadCaptures(); } else startApp();
+        return true;
+      } catch (_) { showLogin("تعذر الاتصال بالجهاز"); return false; }
+    }
+    async function initAuth() {
+      const h = decodeURIComponent(location.hash.slice(1));
+      if (h.length >= 16) {  // رابط/QR مباشر: الرمز في الـ hash ولا يصل للخادم إلا عبر طلب الدخول
+        history.replaceState(null, "", location.pathname + location.search);
+        if (await doLogin(h)) return;
+      }
+      try {
+        const r = await _fetch("/api/me", { cache: "no-store" });
+        if (r.ok) { applyRole((await r.json()).user); startApp(); } else showLogin();
+      } catch (_) { showLogin("تعذر الاتصال بالجهاز"); }
+    }
+    $("loginForm").onsubmit = (e) => { e.preventDefault(); doLogin($("loginToken").value.trim()); };
+    $("userBadge").onclick = async () => {
+      if (!confirm("تسجيل الخروج من هذا الجهاز؟")) return;
+      try { await _fetch("/api/logout", { method: "POST" }); } catch (_) {}
+      location.reload();
+    };
+    img.addEventListener("error", () => { state.imgFail = true; });
+    img.addEventListener("load", () => { state.imgFail = false; });
+
+    /* ---------- الحرارة والنشاط ---------- */
+    function renderHealth(h) {
+      const box = $("thermal");
+      if (!h || h.temp_c == null) { box.style.display = "none"; return; }
+      box.style.display = "";
+      box.classList.toggle("warn", h.level === "warn");
+      box.classList.toggle("crit", h.level === "critical");
+      $("thermTemp").textContent = `${Math.round(h.temp_c)}°م`;
+      const now = h.throttled_now || [], past = h.throttled_past || [];
+      let sub = "طبيعية";
+      if (h.level === "critical") sub = "حرجة — الدقة العالية موقوفة";
+      else if (now.length) sub = now.join("، ");
+      else if (past.length) sub = "سبق: " + past.join("، ");
+      else if (h.level === "warn") sub = "مرتفعة";
+      $("thermSub").textContent = sub;
+      const hot = h.level === "critical";
+      if (state.hot !== hot) { state.hot = hot; updateButtons(); }
+    }
+    function renderActivity(d) {
+      const a = d.activity || {}, s = d.streams || {};
+      let t = "";
+      if (a.action === "capture" && a.user && (!me.user || a.user !== me.user.name)) t = `${a.user} يلتقط الآن…`;
+      else if (s.max && s.count >= s.max && !s.mine) t = `اكتمل الحد الأقصى للمشاهدين (${s.max})`;
+      $("activityBar").textContent = t;
+      $("activityBar").classList.toggle("show", Boolean(t));
+    }
+
+    /* ---------- عرض البث وملء الشاشة (يدعم التدوير) ---------- */
+    function layoutStream() {
+      const W = stage.clientWidth, H = stage.clientHeight;
+      const sideways = state.rot % 180 !== 0;
+      img.style.width = (sideways ? H : W) + "px";
+      img.style.height = (sideways ? W : H) + "px";
+      img.style.objectFit = state.fit;
+      img.style.transform = `translate(-50%, -50%) rotate(${state.rot}deg)`;
+    }
+    new ResizeObserver(layoutStream).observe(stage);
+    document.addEventListener("fullscreenchange", layoutStream);
+
+    function showOverlay(text, spinner = true) {
+      $("overlayText").textContent = text;
+      $("overlayMsg").classList.toggle("static", !spinner);
+      $("overlayMsg").classList.add("show");
+    }
+    function hideOverlay() { $("overlayMsg").classList.remove("show"); }
+
+    function refreshStream() {
+      if (!state.streaming) {
+        img.removeAttribute("src");
+        showOverlay("البث متوقف", false);
+        $("playBtn").textContent = "▶";
+        return;
+      }
+      hideOverlay();
+      $("playBtn").textContent = "⏸";
+      img.src = `/video?res=${state.res}&t=${Date.now()}`;
+    }
+    let retryTimer = null;
+    img.addEventListener("error", () => {
+      if (!state.streaming || state.busy) return;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(refreshStream, 2000);
+    });
+
+    /* ---------- رسائل قصيرة ---------- */
+    let toastTimer = null;
+    function toast(msg, opts = {}) {
+      $("toastMsg").textContent = msg;
+      $("toast").classList.toggle("err", !!opts.error);
+      if (opts.file) {
+        $("toastImg").src = `/captures/${encodeURIComponent(opts.file)}?inline=1&t=${Date.now()}`;
+        $("toastImg").style.display = "";
+        $("toastDl").style.display = "";
+        state.lastToastFile = opts.file;
+      } else {
+        $("toastImg").style.display = "none";
+        $("toastDl").style.display = "none";
+        state.lastToastFile = null;
+      }
+      $("toast").classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => $("toast").classList.remove("show"), opts.error ? 6000 : 5000);
+    }
+    $("toastDl").onclick = () => state.lastToastFile && download(state.lastToastFile);
+
+    /* ---------- البطارية ---------- */
+    function fmtMin(mins) {
+      if (mins == null || Number.isNaN(Number(mins))) return "";
+      const m = Math.max(1, Math.round(Number(mins)));
+      if (m < 60) return `${m} د`;
+      const h = Math.floor(m / 60), r = m % 60;
+      return r ? `${h} س ${r} د` : `${h} س`;
+    }
+    function renderBattery(d) {
+      const box = $("battery");
+      const pct = d.percentage;
+      const hasPct = pct != null && !Number.isNaN(Number(pct));
+      const p = hasPct ? Math.max(0, Math.min(100, Number(pct))) : 0;
+      $("batLevel").setAttribute("width", String(Math.max(p > 0 ? 1.5 : 0, (p / 100) * 28)));
+      $("batPct").textContent = hasPct ? `${Math.round(p)}%` : "--%";
+
+      const charging = Boolean(d.charging);
+      const plugged = Boolean(d.plugged);
+      box.classList.toggle("charging", charging || plugged);
+      box.classList.toggle("low", !charging && !plugged && hasPct && p <= 20);
+      box.classList.toggle("mid", !charging && !plugged && hasPct && p > 20 && p <= 40);
+
+      let sub = "";
+      if (charging) {
+        const eta = fmtMin(d.eta_charge_minutes);
+        sub = eta ? `يشحن • يكتمل بعد ${eta}` : "يشحن";
+      } else if (plugged) {
+        sub = hasPct && p >= 100 ? "مكتمل الشحن" : "موصول بالشاحن";
+      } else if (hasPct) {
+        const run = fmtMin(d.remaining_minutes);
+        sub = run ? `تكفي نحو ${run}` : "";
+      } else {
+        sub = "غير متاح";
+      }
+      $("batSub").textContent = sub;
+      $("batSub").style.display = sub ? "" : "none";
+    }
+    async function pollBattery() {
+      try {
+        const r = await fetch("/api/battery", { cache: "no-store" });
+        renderBattery(await r.json());
+      } catch (_) {}
+    }
+
+    /* ---------- التصوير ---------- */
+    function download(name) {
+      const a = document.createElement("a");
+      a.href = `/captures/${encodeURIComponent(name)}`;
+      a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    function updateButtons() {
+      const HEAVY = ["10mp", "12mp", "14mp", "16mp"];
+      document.querySelectorAll(".mp-btn, #afBtn").forEach((el) => (el.disabled =
+        state.busy || !conn.online || Boolean(state.hot && el.dataset.q && HEAVY.includes(el.dataset.q))));
+    }
+    function setBusy(b) { state.busy = b; updateButtons(); }
+    async function capture(q) {
+      if (state.busy) return;
+      setBusy(true);
+      showOverlay(`جارٍ التصوير ${q.replace("mp", "")}MP…`);
+      try {
+        const url = `/capture?quality=${encodeURIComponent(q)}&rot=${state.rot}&af=${state.afAuto ? 1 : 0}`;
+        const res = await fetch(url, { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || `فشل التصوير (${res.status})`);
+        await loadCaptures();
+        const af = data.autofocus || {};
+        const mp = q.replace("mp", "");
+        let msg = `تم الحفظ (${mp}MP)`, warn = false;
+        if (state.afAuto && af.success === false && !af.fallback_used) {
+          msg = "تم الالتقاط، لكن التركيز لم ينجح — أعد المحاولة"; warn = true;
+        } else if (data.shake_risk) {
+          msg = `تم الحفظ (${mp}MP) — الإضاءة ضعيفة وقد تكون الصورة مهزوزة، ثبّت الجهاز وأعد المحاولة`; warn = true;
+        } else if (af.fallback_used) {
+          msg = `تم الحفظ (${mp}MP) بالبُعد المحفوظ لأن التركيز لم ينجح`;
+        }
+        toast(msg, { file: data.file, error: warn });
+      } catch (err) {
+        toast(`خطأ: ${err.message}`, { error: true });
+      } finally {
+        setBusy(false);
+        refreshStream();
+      }
+    }
+    document.querySelectorAll(".mp-btn").forEach((b) => (b.onclick = () => capture(b.dataset.q)));
+
+    $("afBtn").onclick = async () => {
+      if (state.busy) return;
+      setBusy(true);
+      showOverlay("جارٍ التركيز…");
+      try {
+        const res = await fetch("/api/autofocus", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "trigger" }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(data.error || "فشل التركيز");
+        const af = data.autofocus || {};
+        const ok = af.success;
+        toast(ok ? `تم التركيز (عدسة ${af.lens != null ? af.lens.toFixed(2) : "-"})`
+                 : "لم ينجح التركيز — جرّب تقريب/إبعاد المستند أو زد الإضاءة", { error: !ok });
+      } catch (err) {
+        toast(`خطأ: ${err.message}`, { error: true });
+      } finally {
+        setBusy(false);
+        refreshStream();
+      }
+    };
+    $("afAutoBtn").classList.toggle("on", state.afAuto);
+    $("afAutoBtn").onclick = () => {
+      state.afAuto = !state.afAuto;
+      store.set("afAuto", state.afAuto);
+      $("afAutoBtn").classList.toggle("on", state.afAuto);
+      toast(state.afAuto ? "التركيز التلقائي قبل كل التقاط: يعمل" : "التركيز التلقائي قبل كل التقاط: متوقف");
+    };
+
+    /* ---------- أدوات البث ---------- */
+    $("playBtn").onclick = async () => {
+      try {
+        const res = await fetch("/api/stream", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: state.streaming ? "stop" : "start" }),
+        });
+        if (!res.ok) throw new Error(`(${res.status})`);
+        const d = await res.json();
+        state.streaming = Boolean(d.streaming);
+        refreshStream();
+      } catch (err) { toast(`تعذر تغيير حالة البث ${err.message}`, { error: true }); }
+    };
+    $("rotBtn").onclick = () => {
+      state.rot = (state.rot + 90) % 360;
+      store.set("rot", state.rot);
+      layoutStream();
+    };
+    function syncFitBtn() { $("fitBtn").textContent = state.fit === "cover" ? "⤢ ملء" : "⤡ كامل"; }
+    $("fitBtn").onclick = () => {
+      state.fit = state.fit === "cover" ? "contain" : "cover";
+      store.set("fit", state.fit);
+      syncFitBtn(); layoutStream();
+    };
+
+    const qMenu = $("qMenu");
+    function syncQuality() {
+      $("qLabel").textContent = `${state.res}p`;
+      qMenu.querySelectorAll("button").forEach((b) => b.classList.toggle("sel", b.dataset.res === state.res));
+    }
+    $("qBtn").onclick = (e) => { e.stopPropagation(); qMenu.classList.toggle("open"); };
+    qMenu.querySelectorAll("button").forEach((b) => {
+      b.onclick = () => { state.res = b.dataset.res; store.set("res", state.res); syncQuality(); qMenu.classList.remove("open"); refreshStream(); };
+    });
+    document.addEventListener("click", () => qMenu.classList.remove("open"));
+
+    async function toggleFullscreen() {
+      try {
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        } else {
+          await (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage);
+        }
+      } catch (err) { toast("المتصفح لا يسمح بملء الشاشة هنا", { error: true }); }
+    }
+    if (!(stage.requestFullscreen || stage.webkitRequestFullscreen)) $("fsBtn").style.display = "none";
+    $("fsBtn").onclick = toggleFullscreen;
+
+    $("offBtn").onclick = async () => {
+      if (!confirm("إيقاف تشغيل Raspberry Pi بالكامل؟")) return;
+      if (!confirm("تأكيد أخير: سيتوقف الجهاز ولن يمكن تشغيله إلا فيزيائياً. متابعة؟")) return;
+      try {
+        const pr = await fetch("/system/poweroff", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm: "poweroff" }),
+        });
+        if (!pr.ok) throw new Error(String(pr.status));
+        showOverlay("جارٍ إيقاف الجهاز… يمكنك فصل الطاقة بعد انطفاء المؤشر", false);
+      } catch (_) { toast("تعذر إرسال أمر الإيقاف", { error: true }); }
+    };
+
+    document.addEventListener("keydown", (e) => {
+      if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+      if (e.key.toLowerCase() === "f") toggleFullscreen();
+      if (e.key === "Escape") closeDrawer();
+    });
+
+    /* ---------- المعرض ---------- */
+    function openDrawer() { $("drawer").classList.add("open"); $("scrim").classList.add("show"); loadCaptures(); }
+    function closeDrawer() { $("drawer").classList.remove("open"); $("scrim").classList.remove("show"); }
+    $("galleryBtn").onclick = openDrawer;
+    $("lastThumb").onclick = openDrawer;
+    $("closeDrawer").onclick = closeDrawer;
+    $("scrim").onclick = closeDrawer;
+
+    function renderGallery() {
+      $("galCount").textContent = state.captures.length;
+      $("countBadge").textContent = state.captures.length;
+      const last = state.captures[0];
+      $("lastThumb").style.backgroundImage = last ? `url("/captures/${encodeURIComponent(last)}?inline=1")` : "none";
+      const g = $("gallery");
+      g.textContent = "";
+      if (!state.captures.length) {
+        const e = document.createElement("div");
+        e.className = "empty"; e.textContent = "لا توجد صور بعد";
+        g.appendChild(e); return;
+      }
+      for (const name of state.captures) {
+        const url = `/captures/${encodeURIComponent(name)}?inline=1`;
+        const card = document.createElement("div"); card.className = "card";
+
+        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = state.selected.has(name);
+        cb.onchange = () => (cb.checked ? state.selected.add(name) : state.selected.delete(name));
+
+        const im = document.createElement("img"); im.loading = "lazy"; im.src = url; im.alt = name;
+        im.onclick = () => window.open(url, "_blank");
+
+        const meta = document.createElement("div"); meta.className = "meta";
+        const nm = document.createElement("div"); nm.className = "name"; nm.textContent = name;
+        const acts = document.createElement("div"); acts.className = "acts";
+        const dl = document.createElement("button"); dl.textContent = "تحميل"; dl.onclick = () => download(name);
+        const del = document.createElement("button"); del.textContent = "حذف"; del.className = "danger";
+        del.onclick = () => deleteFiles([name]);
+        acts.append(dl, del); meta.append(nm, acts);
+        card.append(cb, im, meta); g.appendChild(card);
+      }
+    }
+    async function loadCaptures() {
+      try {
+        const res = await fetch("/api/captures", { cache: "no-store" });
+        if (!res.ok) throw new Error(res.status);
+        state.captures = await res.json();
+        const valid = new Set(state.captures);
+        for (const f of [...state.selected]) if (!valid.has(f)) state.selected.delete(f);
+        renderGallery();
+      } catch (_) {}
+    }
+    async function deleteFiles(files, all = false) {
+      if (!all && !files.length) return;
+      try {
+        const res = await fetch("/api/captures/delete", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(all ? { all: true, confirm: true } : { files }),
+        });
+        if (!res.ok) throw new Error(`خطأ الخادم (${res.status})`);
+        const d = await res.json();
+        if (all) state.selected.clear(); else files.forEach((f) => state.selected.delete(f));
+        await loadCaptures();
+        toast(`تم حذف ${d.deleted ? d.deleted.length : 0} صورة`);
+      } catch (err) {
+        toast(`تعذر الحذف: ${err.message}`, { error: true });
+      }
+    }
+    $("selAll").onclick = () => { state.captures.forEach((f) => state.selected.add(f)); renderGallery(); };
+    $("selNone").onclick = () => { state.selected.clear(); renderGallery(); };
+    $("delSel").onclick = () => {
+      if (!state.selected.size) return toast("لم تحدد أي صورة");
+      if (confirm(`حذف ${state.selected.size} صورة؟`)) deleteFiles([...state.selected]);
+    };
+    $("delAll").onclick = () => {
+      if (state.captures.length && confirm("حذف جميع الصور الملتقطة؟")) deleteFiles([], true);
+    };
+
+    /* ---------- إطار التركيز ---------- */
+    function renderFocus(f) {
+      const r = $("reticle"), hint = $("focusHint");
+      r.classList.remove("f-ok", "f-scan", "f-fail");
+      if (!state.streaming || state.busy || !conn.online || f.state == null) {
+        r.classList.add("hidden"); hint.textContent = ""; return;
+      }
+      r.classList.remove("hidden");
+      let txt = "";
+      if (f.state === 2) { r.classList.add("f-ok"); txt = "مركّز — اضغط للتصوير"; }
+      else if (f.state === 1) { r.classList.add("f-scan"); txt = "جارٍ التركيز… ثبّت الجهاز"; }
+      else if (f.state === 3) { r.classList.add("f-fail"); txt = "تعذّر التركيز — قرّب أو أبعد قليلاً"; }
+      if (f.exposure_ms != null && f.exposure_ms > 33) txt += (txt ? " • " : "") + "إضاءة ضعيفة";
+      hint.textContent = txt;
+    }
+
+    /* ---------- الاتصال: متصل / آخر ظهور ---------- */
+    function fmtAgo(ms) {
+      const s = Math.max(0, Math.round(ms / 1000));
+      if (s < 10) return "قبل لحظات";
+      if (s < 60) return `قبل ${s} ث`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `قبل ${m} د`;
+      const h = Math.floor(m / 60);
+      return h < 24 ? `قبل ${h} س` : `قبل ${Math.floor(h / 24)} يوم`;
+    }
+    function renderConn() {
+      const box = $("conn");
+      box.classList.toggle("off", !conn.online);
+      $("battery").classList.toggle("stale", !conn.online);
+      if (conn.online) {
+        $("connTitle").textContent = "متصل";
+        const n = (conn.info && conn.info.net) || {};
+        const parts = [];
+        parts.push(n.ssid ? n.ssid : "الشبكة المحلية");
+        if (n.internet === false) parts.push("بدون إنترنت");
+        $("connSub").textContent = parts.join(" • ");
+      } else {
+        $("connTitle").textContent = "غير متصل";
+        if (!navigator.onLine) {
+          $("connSub").textContent = "هاتفك غير متصل بالشبكة";
+        } else if (conn.lastSeen) {
+          const t = new Date(conn.lastSeen).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+          $("connSub").textContent = `آخر ظهور ${t} (${fmtAgo(Date.now() - conn.lastSeen)})`;
+        } else {
+          $("connSub").textContent = "لم يظهر بعد";
+        }
+      }
+    }
+    function goOffline() {
+      if (!conn.online) return;
+      conn.online = false;
+      $("offlineBar").textContent = "انقطع الاتصال بالجهاز — تأكد أنه يعمل وأن الشبكة متاحة. تتم إعادة المحاولة تلقائياً.";
+      $("offlineBar").classList.add("show");
+      updateButtons(); renderFocus({}); renderConn();
+    }
+    function goOnline() {
+      conn.online = true;
+      $("offlineBar").classList.remove("show");
+      updateButtons(); renderConn();
+      refreshStream(); pollBattery(); loadCaptures();
+    }
+    let hbTimer = null;
+    async function heartbeat() {
+      if ($("login").classList.contains("show")) {
+        hbTimer = setTimeout(heartbeat, 2000);
+        return;
+      }
+      const ctl = new AbortController();
+      const to = setTimeout(() => ctl.abort(), 3000);
+      try {
+        const r = await fetch("/api/status", { cache: "no-store", signal: ctl.signal });
+        if (!r.ok) throw new Error(String(r.status));
+        const d = await r.json();
+        conn.fails = 0; conn.info = d; conn.lastSeen = Date.now(); store.set("lastSeen", conn.lastSeen);
+        if (!conn.online) goOnline();
+        renderFocus(d.focus || {});
+        renderHealth(d.health);
+        renderActivity(d);
+        renderConn();
+      } catch (_) {
+        conn.fails++;
+        if (conn.fails >= 2) goOffline();
+        renderConn();
+      } finally {
+        clearTimeout(to);
+        clearTimeout(hbTimer);
+        hbTimer = setTimeout(heartbeat, 2000);
+      }
+    }
+    window.addEventListener("offline", () => { conn.fails = 2; goOffline(); });
+    window.addEventListener("online", () => { conn.fails = 0; });
+    setInterval(renderConn, 1000);
+
+    /* ---------- بدء التشغيل (بعد التحقق من الدخول) ---------- */
+    function startApp() {
+      if (me.started) return;
+      me.started = true;
+      syncQuality(); syncFitBtn(); layoutStream(); refreshStream();
+      pollBattery(); loadCaptures(); renderConn(); heartbeat();
+      setInterval(() => { if (conn.online) pollBattery(); }, 10000);
+      setInterval(() => { if ($("drawer").classList.contains("open")) loadCaptures(); }, 10000);
+    }
+    initAuth();
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+venv/
+captures/
+settings.json
+__pycache__/
+*.tmp

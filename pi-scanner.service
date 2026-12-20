@@ -1,0 +1,22 @@
+[Unit]
+Description=Pi Scanner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=__USER__
+WorkingDirectory=__APP_DIR__
+Environment=PI_SCANNER_CONFIG=/etc/pi-scanner
+EnvironmentFile=-/etc/pi-scanner/config.env
+ExecStart=__APP_DIR__/venv/bin/python __APP_DIR__/stream.py
+Restart=always
+RestartSec=3
+WatchdogSec=60
+TimeoutStartSec=90
+MemoryMax=380M
+OOMPolicy=kill
+
+[Install]
+WantedBy=multi-user.target
