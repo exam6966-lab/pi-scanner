@@ -20,11 +20,18 @@ DEFAULTS = [("admin1", "admin"), ("admin2", "admin"), ("operator1", "operator"),
 
 
 def load():
+    """ملف غير موجود = لا حسابات. ملف موجود لكن تالف = توقّف بدون تعديل أي شيء."""
     try:
         with open(auth.USERS_PATH, encoding="utf-8") as f:
-            return json.load(f).get("users", [])
-    except Exception:
+            data = json.load(f)
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError) as exc:
+        sys.exit(f"تعذر قراءة {auth.USERS_PATH}: {exc}\nلم يُعدَّل شيء. استعد الملف من نسخة احتياطية أو أصلحه يدوياً.")
+    users = data.get("users") if isinstance(data, dict) else None
+    if not isinstance(users, list):
+        sys.exit(f"بنية {auth.USERS_PATH} غير صالحة؛ لم يُعدَّل شيء.")
+    return users
 
 
 def save(users):

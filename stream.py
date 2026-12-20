@@ -53,12 +53,8 @@ def _resolve_cookie_secure(req):
 
 
 def _client_ip(req):
-    remote = (req.remote_addr or "").strip()
-    if remote == "127.0.0.1":
-        xff = (req.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        if xff:
-            return xff
-    return remote or "?"
+    # مصدر واحد للحقيقة: auth.client_ip (يتحقق من الصيغة ويدعم ::1)
+    return auth.client_ip(req)
 
 
 def load_settings():
@@ -102,6 +98,7 @@ CAPTURE_PRESETS = {
 }
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # طلبات JSON صغيرة فقط
 
 picam2 = Picamera2()
 
@@ -949,6 +946,9 @@ def preview_autofocus(timeout_sec=4.0):
                 break
         if af_enabled:
             picam2.set_controls(af_controls("continuous"))
+        elif info["lens"] is not None:
+            # التركيز العام معطّل: ثبّت العدسة على نتيجة المسح بدل العودة للمستمر
+            picam2.set_controls(af_controls("manual", lens_pos=info["lens"]))
     except Exception as exc:
         info["error"] = str(exc)
     last_af_info = info
@@ -971,7 +971,7 @@ def api_autofocus():
                     picam2.set_controls(af_controls("continuous" if af_enabled else "manual"))
                 return jsonify({"ok": True, "af_enabled": af_enabled, "autofocus": last_af_info})
 
-            af_enabled = True
+            # trigger لا يغيّر الحالة العامة؛ enable/disable للمدير فقط
             if camera_state == "streaming":
                 info = preview_autofocus(timeout_sec=4.0)
                 return jsonify({"ok": True, "af_enabled": af_enabled, "autofocus": info})
@@ -1084,11 +1084,18 @@ def api_battery():
 
 @app.route("/api/captures")
 def api_captures():
+    def _mtime(name):
+        try:
+            return os.path.getmtime(os.path.join(CAPTURES_DIR, name))
+        except OSError:
+            return 0.0
+
     files = sorted(
         [
             f for f in os.listdir(CAPTURES_DIR)
             if f.lower().endswith((".jpg", ".jpeg", ".png"))
         ],
+        key=lambda n: (_mtime(n), n),
         reverse=True,
     )
     return jsonify(files[:100])
@@ -1358,6 +1365,10 @@ def _watchdog_loop():
         elif camera_state == "starting" and (now - camera_state_since) > CAMERA_START_TIMEOUT_SEC:
             healthy = False
             schedule_recovery("تعذّر بدء تشغيل الكاميرا ضمن المهلة")
+        elif (stream_enabled and camera_state == "failed" and (now - camera_state_since) > 60
+              and not _recovery["running"]):
+            healthy = False
+            schedule_recovery("الكاميرا بقيت في حالة فشل أكثر من 60 ثانية")
         elif stream_enabled and camera_state == "streaming" and _active_stream_count() > 0 and (now - frame_buf.t) > 20:
             healthy = False
             schedule_recovery("البث متوقف عن إنتاج الإطارات")

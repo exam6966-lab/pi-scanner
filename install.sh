@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# تثبيت Pi Scanner V2.3 (حصر chown على مجلدات العمل، نسخة root-owned، تحقق sudoers)
+# تثبيت Pi Scanner V2.4.1 (حصر chown على مجلدات العمل، نسخة root-owned، تحقق sudoers)
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "شغّله بـ: sudo ./install.sh"; exit 1; }
 
@@ -8,6 +8,7 @@ RUN_USER="${SUDO_USER:-$(stat -c %U "$APP_DIR")}"
 CONF=/etc/pi-scanner
 ROOT_LIB=/usr/local/lib/pi-scanner
 id "$RUN_USER" >/dev/null
+[ "$RUN_USER" != "root" ] || { echo "تعذر تحديد مستخدم الخدمة؛ شغّل عبر sudo من حسابك العادي وليس من root مباشرة."; exit 1; }
 
 apt_retry() {
   local tries=3 n=1

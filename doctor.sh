@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# فحص تشخيصي شامل لـ Pi Scanner V2.3 مع رمز خروج غير صفري عند الفشل
+# فحص تشخيصي شامل لـ Pi Scanner V2.4.1 مع رمز خروج غير صفري عند الفشل
 set -euo pipefail
 
 TARGET_USER="${SUDO_USER:-${USER:-}}"
 FAIL=0
 
-echo "=== Pi Scanner V2.3 Doctor ==="
+echo "=== Pi Scanner V2.4.1 Doctor ==="
 
 echo "[1] خدمة systemd:"
 if systemctl is-active --quiet pi-scanner.service; then
@@ -49,7 +49,6 @@ if command -v vcgencmd >/dev/null 2>&1; then
   echo "  $(vcgencmd get_throttled 2>/dev/null || echo throttled=unavailable)"
 else
   echo "  WARN: vcgencmd غير متاح"
-  FAIL=1
 fi
 
 echo "[5] الذاكرة المتاحة:"

@@ -111,12 +111,15 @@ def snapshot():
     return _cache["data"]
 
 
-# سجل أحداث في الذاكرة فقط (لا كتابة على بطاقة SD)
+# سجل أحداث في الذاكرة (آخر 60) + نسخة في journald
 _events = deque(maxlen=60)
 
 
 def log_event(user, action, detail=""):
     _events.appendleft({"t": time.strftime("%H:%M:%S"), "user": user, "action": action, "detail": detail})
+    # نسخة دائمة في journald (stdout الخدمة) تبقى بعد إعادة التشغيل؛ لا كتابة مباشرة على SD
+    clean = " ".join(str(x).replace("\n", " ").replace("\r", " ") for x in (user, action, detail))
+    print(f"[event] {clean}", flush=True)
 
 
 def events():
